@@ -560,6 +560,63 @@ test('all declared conditional interfaces require real current-run tests', () =>
   assert.match(result.stderr, /subscription-update/);
 });
 
+test('packed installer preserves verification and rejects invalid evidence in each installed skill', () => {
+  const root = fixture();
+  const home = path.join(root, 'home');
+  const project = path.join(root, 'project');
+  fs.mkdirSync(home);
+  fs.mkdirSync(project);
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    npm_config_cache: path.join(root, 'npm-cache'),
+    npm_config_offline: 'true',
+  };
+  const toolRoot = path.resolve(__dirname, '..');
+  function npm(args, cwd) {
+    const cli = process.env.npm_execpath;
+    if (cli) return spawnSync(process.execPath, [cli, ...args], { cwd, env, encoding: 'utf8' });
+    return spawnSync('npm', args, { cwd, env, encoding: 'utf8', shell: process.platform === 'win32' });
+  }
+  const pack = npm(['pack', '--ignore-scripts', '--json', '--pack-destination', root], toolRoot);
+  assert.strictEqual(pack.status, 0, pack.stderr || String(pack.error));
+  const [{ filename }] = JSON.parse(pack.stdout);
+  const installed = npm(['install', '--no-save', '--ignore-scripts', '--no-audit', '--no-fund', path.join(root, filename)], project);
+  assert.strictEqual(installed.status, 0, installed.stderr || String(installed.error));
+  const entry = path.join(project, 'node_modules', '@waffo', 'waffo-integrate', 'bin', 'install.js');
+  const setup = spawnSync(process.execPath, [entry, '--codex', '--claude', '--cursor'], { cwd: project, env, encoding: 'utf8' });
+  assert.strictEqual(setup.status, 0, setup.stderr || String(setup.error));
+
+  // Verify outside the package directory, so a checkout or node_modules cannot hide a missing file.
+  const merchant = fixture();
+  write(merchant, 'src/integration.js', CONDITIONAL_SOURCE);
+  for (const [label, skill] of [
+    ['Codex', path.join(home, '.agents', 'skills', 'waffo-integrate')],
+    ['Claude Code', path.join(home, '.claude', 'skills', 'waffo-integrate')],
+    ['Cursor', path.join(project, '.cursor', 'skills', 'waffo-integrate')],
+  ]) {
+    const verify = () => spawnSync(process.execPath, [path.join(skill, 'bin', 'waffo-verify.js'), merchant, '--gate', 'report'], {
+      cwd: merchant, env, encoding: 'utf8',
+    });
+    const data = manifest(CONDITIONAL_FEATURES);
+    saveManifest(merchant, data);
+    const good = verify();
+    assert.strictEqual(good.status, 0, label + ': ' + good.stderr);
+    assert.ok(good.stdout.includes('skill ' + SKILL_VERSION), label + ' must report its installed version');
+
+    saveManifest(merchant, { ...data, skillVersion: '0.0.0-test' });
+    const wrongVersion = verify();
+    assert.strictEqual(wrongVersion.status, 2, label + ': ' + wrongVersion.stderr);
+    assert.match(wrongVersion.stderr, /does not match the running skill version/);
+
+    saveManifest(merchant, { ...data, tests: data.tests.filter(item => item.id !== 'subscription-update') });
+    const missing = verify();
+    assert.strictEqual(missing.status, 2, label + ': ' + missing.stderr);
+    assert.match(missing.stderr, /Required test "subscription-update" is missing/);
+  }
+});
+
 test('a conditionally integrated interface cannot be omitted from the manifest', () => {
   const root = fixture();
   write(root, 'src/integration.js', 'waffo.subscription().update({});\nwaffo.webhook().onPayment(() => {});\n');

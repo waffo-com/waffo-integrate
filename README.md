@@ -46,7 +46,7 @@ Load reference files from .cursor/skills/waffo-integrate/references/ as directed
 
 ### Manual (any AI coding assistant)
 
-Copy `SKILL.md`, `references/`, `docs/`, and `bin/waffo-verify.js` into the same skill directory. For Claude Code enforcement, also copy `bin/waffo-claude-hook.js`. Point your AI assistant to read `SKILL.md` when integrating Waffo SDK.
+Copy `SKILL.md`, `package.json`, `references/`, `docs/`, and `bin/waffo-verify.js` into the same skill directory, preserving the relative paths. Keep `references/sdk-acceptance-coverage.json` with the verifier; it loads that file at startup and reads `package.json` to validate the declared skill version. For Claude Code enforcement, also copy `bin/waffo-claude-hook.js`. Point your AI assistant to read `SKILL.md` when integrating Waffo SDK.
 
 ## What it does
 
