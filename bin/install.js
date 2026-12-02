@@ -4,14 +4,19 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-// Auto-discover Markdown resources; keep executable files on an explicit allowlist.
+// Auto-discover Markdown resources; explicitly include the verifier's runtime metadata.
 const SKILL_DIRS = ['references', 'docs'];
-const SKILL_ROOT_FILES = ['SKILL.md'];
+const SKILL_REQUIRED_FILES = ['SKILL.md', 'package.json', 'references/sdk-acceptance-coverage.json'];
 // Executable enforcement shipped alongside the instructions (see docs/enforcement.md).
 const SKILL_BIN_FILES = ['bin/waffo-verify.js', 'bin/waffo-claude-hook.js'];
 
 function discoverSkillFiles(srcDir) {
-  const files = [...SKILL_ROOT_FILES];
+  for (const file of SKILL_REQUIRED_FILES) {
+    if (!fs.existsSync(path.join(srcDir, file))) {
+      throw new Error(`Missing required skill file: ${file}`);
+    }
+  }
+  const files = [...SKILL_REQUIRED_FILES];
   for (const dir of SKILL_DIRS) {
     const dirPath = path.join(srcDir, dir);
     if (!fs.existsSync(dirPath)) continue;
