@@ -8,8 +8,8 @@ import path from 'node:path';
 import { extractBlocks, FENCE } from './extract.mjs';
 import { isFrameworkBlock, writeProject, run, has, tmpDir } from './util.mjs';
 
-const WAFFO_GO = 'github.com/waffo-com/waffo-go';
-const WAFFO_GO_VERSION = 'v1.6.0';
+const WAFFO_GO = 'github.com/waffo-com/waffo-go/v2';
+const WAFFO_GO_VERSION = 'v2.4.0';
 
 export async function checkGo(repoRoot) {
   if (!has('go')) return { lang: 'go', skipped: 'go toolchain not found' };
@@ -30,6 +30,11 @@ export async function checkGo(repoRoot) {
   const tidy = run('go', ['mod', 'tidy'], { cwd: dir, allowFail: true, env });
   if (tidy.status !== 0) {
     return { lang: 'go', skipped: `go mod tidy failed (SDK not resolvable): ${firstLine(tidy.stderr)}` };
+  }
+
+  const selected = run('go', ['list', '-m', '-f', '{{.Path}} {{.Version}}', WAFFO_GO], { cwd: dir, env }).stdout.trim();
+  if (selected !== `${WAFFO_GO} ${WAFFO_GO_VERSION}`) {
+    return { lang: 'go', ok: false, output: `expected ${WAFFO_GO} ${WAFFO_GO_VERSION}, got ${selected}` };
   }
 
   const res = run('go', ['test', '-vet=off', '-run', '^$', './...'], { cwd: dir, allowFail: true, env });

@@ -9,6 +9,8 @@
 
 ### Fixed
 
+- Use the Go SDK v2 module for installation and imports. Read webhook payment info as a map. Verify the resolved SDK version after Go selects the template dependencies.
+
 - Accept exact-name registrations for subscription price and cancellation schedule events. Detect scheduled cancellations passed through local request models or subscription resource variables. Reject placeholder identifiers while preserving regional prefixes.
 
 ## [1.7.0] - 2026-08-28

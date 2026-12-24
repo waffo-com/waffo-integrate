@@ -62,6 +62,8 @@ Claude Code 可选配 `bin/waffo-claude-hook.js`：它在 Write/Edit 正式报�
 | Scheduled cancellation or resume | `onSubscriptionCancellationSchedule` | `SUBSCRIPTION_CANCELLATION_SCHEDULE_NOTIFICATION` |
 | Subscription Change (upgrade/downgrade) | `onSubscriptionChange` | `SUBSCRIPTION_CHANGE_NOTIFICATION` |
 
+各语言模板仅展示基础注册。接入调价或预约取消时，在项目实际使用的 Webhook 处理器上按需补齐上表对应的回调。Go 从 `v2.5.0` 起支持 `OnSubscriptionUpdate` 和 `OnSubscriptionCancellationSchedule`，Python 使用 `on_subscription_update` 和 `on_subscription_cancellation_schedule`。先核对已安装版本支持所选方法，再编译和验签。预约、改期或撤销时仍为 `ACTIVE`，不得仅凭预约通知停权。
+
 Step 4 展示代码前和 Step 6 报告前，都要把必需集合与项目中的实际 SDK 注册调用逐项核对。`waffo-verify` 会忽略 manifest 自报的 handler、移除注释和字符串，并按 `features` 独立扫描 Node/Java/Go/Python/PHP 注册调用（成员访问符 `.` / `->` / `::` 通用）；缺少任一 handler 都会阻断正式报告。
 
 ## 人工决策登记
@@ -225,7 +227,7 @@ SDK installation must use the current package version:
 |----------|--------|
 | Node.js | Check `npm view @waffo/waffo-node version`, then install `@waffo/waffo-node` |
 | Java | Check Maven Central for `com.waffo:waffo-java`, then update the build file |
-| Go | Run `go get github.com/waffo-com/waffo-go@latest` |
+| Go | Run `go get github.com/waffo-com/waffo-go/v2@latest` |
 | Python | Check `pip index versions waffo` (or `https://pypi.org/pypi/waffo/json`), then install `waffo` (use `pip install --pre waffo` while it is a 0.x beta release) |
 | PHP | Check `composer show waffo/waffo-php --all` (or `https://repo.packagist.org/p2/waffo/waffo-php.json`), then run `composer require waffo/waffo-php` |
 
