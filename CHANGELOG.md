@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.8.0] - 2026-12-24
+
+### Added
+
+- Require separate evidence for subscription price changes, scheduled cancellation notifications and revoking a scheduled cancellation. Existing integrations using these capabilities must declare them in the manifest.
+- Include multi-token checkout and merchant-initiated payment checks in the order acceptance criteria.
+
+### Fixed
+
+- Accept exact-name registrations for subscription price and cancellation schedule events. Detect scheduled cancellations passed through local request models or subscription resource variables. Reject placeholder identifiers while preserving regional prefixes.
+
 ## [1.7.0] - 2026-08-28
 
 ### Changed

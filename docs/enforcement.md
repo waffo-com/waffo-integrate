@@ -165,7 +165,9 @@ Claude hook 对 schemaVersion 2 的项目额外执行两件事：写入内容与
 
 ### Feature 与 handler
 
-`features` 支持 `order`、`refund`、`subscription`、`subscriptionChange`，以及条件接口 `orderInquiry`、`orderCancel`、`orderCapture`、`subscriptionUpdate`、`subscriptionManage`、`merchantConfig`、`wallet`。三个订阅条件 feature 同时要求声明 `subscription`。只对实际集成接口追加测试；未集成接口不会自动变为必测。
+`features` 支持 `order`、`refund`、`subscription`、`subscriptionChange`，以及条件能力 `orderInquiry`、`orderCancel`、`orderCapture`、`subscriptionUpdate`、`subscriptionSchedule`、`subscriptionResume`、`subscriptionManage`、`merchantConfig`、`wallet`。订阅条件能力同时要求声明 `subscription`。仅预约取消或改期时手动声明 `subscriptionSchedule`。接入撤销时声明 `subscriptionResume`，已包含预约通知检查。仅立即取消时无需声明这两项。
+
+调价和预约取消变化可用专用方法，或用 `onEvent` 的对应语言写法传入精确的事件名或 SDK 常量及处理器。校验器检查取消请求的预约时间，支持直接调用、简单的订阅资源别名、同文件的字典、模型或直接预约时间字段赋值，以及额外的上下文和请求选项参数。跨函数、动态构造和自定义封装仍须人工核对并在清单中声明。测试结果要用真实回调和查询核对，不能只凭注册语句或清单认定业务已通过。
 
 此范围检查同时适用于 schemaVersion 1 和 2。已有项目若实际调用这些条件接口，升级后须把对应 feature 加入 manifest 并补测试，不必为此更改 schemaVersion。仅接入未支付订单取消时，`orderCancel` 不额外要求支付 handler；同时接入 `order` 时仍遵守它的既有 handler 要求。
 
@@ -176,7 +178,8 @@ Claude hook 对 schemaVersion 2 的项目额外执行两件事：写入内容与
 | `subscription` | `onSubscriptionStatus`、`onSubscriptionPeriodChanged`、subscription-aware `onPayment` 的语言对应写法 |
 | `subscriptionChange` | `onSubscriptionChange` / `on_subscription_change` / `OnSubscriptionChange` |
 | `orderCapture` | `onPayment` 的语言对应写法 |
-| `subscriptionUpdate` | `onSubscriptionPeriodChanged`、`onPayment` 的语言对应写法 |
+| `subscriptionUpdate` | `onSubscriptionPeriodChanged`、`onPayment`、`onSubscriptionUpdate` 的语言对应写法 |
+| `subscriptionSchedule`、`subscriptionResume` | `onSubscriptionCancellationSchedule` 的语言对应写法 |
 | `orderInquiry`、`subscriptionManage`、`merchantConfig`、`wallet` | 不额外要求 handler |
 
 validator 会移除注释和字符串后再识别 `.handler(...)` / `->handler(...)` 调用（成员访问符 `.` / `->` / `::` 通用，覆盖 PHP 的箭头写法），并排除测试目录与测试文件。只在 checklist、注释、event 常量或测试夹具中出现 handler 名不会通过。
@@ -228,7 +231,9 @@ Claude hook 会把当前 Claude transcript 传给 validator。validator 必须�
   - `orderInquiry`：`order-inquiry`
   - `orderCancel`：`order-cancel`
   - `orderCapture`：`order-capture`
-  - `subscriptionUpdate`：`subscription-update`
+  - `subscriptionUpdate` 需要 `subscription-update` 和 `subscription-event-update`
+  - `subscriptionSchedule` 需要 `subscription-event-cancellation-schedule`
+  - `subscriptionResume` 需要 `subscription-resume` 和 `subscription-event-cancellation-schedule`
   - `subscriptionManage`：`subscription-manage`
   - `merchantConfig`：`merchant-config-inquiry`
   - `wallet`：`wallet-inquiry`
@@ -246,7 +251,7 @@ Claude hook 会把当前 Claude transcript 传给 validator。validator 必须�
   | `subscription-event-payment` | `subscriptionRequest`、`subscriptionId` | `paymentRequestId`、`acquiringOrderId` |
   | `subscription-change`、`subscription-change-inquiry`、`subscription-event-change` | `originSubscriptionRequest`、新的 `subscriptionRequest`、`subscriptionId` | - |
   | `order-inquiry`、`order-cancel`、`order-capture` | `paymentRequestId`、`acquiringOrderId` | - |
-  | `subscription-update`、`subscription-manage` | `subscriptionRequest`、`subscriptionId` | - |
+  | `subscription-update`、`subscription-manage`、`subscription-resume`、`subscription-event-update`、`subscription-event-cancellation-schedule` | `subscriptionRequest`、`subscriptionId` | - |
   | `merchant-config-inquiry`、`wallet-inquiry` | `merchantId` | - |
 
   `payMethodCoverage` 中状态为 `PASS`/`USED` 的每个支付方式也必须记录 `paymentRequestId` 和 `acquiringOrderId`。人工、支持或跳过状态可能尚未产生业务 ID，因此仍按 `evidenceIds`、`reason`、`nextStep` 规则校验，不强制 `identifiers`。

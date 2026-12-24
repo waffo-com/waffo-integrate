@@ -176,7 +176,7 @@ For non-card methods (e-wallets, bank transfers, etc.) in Sandbox:
 
 | ID | Criteria | How to verify |
 |----|----------|---------------|
-| order-create | **Order creation** | Call project's order creation endpoint (with valid auth) → response contains checkout URL. Verify a local order record was created in the project's database with pending status. |
+| order-create | **Order creation** | Call project's order creation endpoint (with valid auth) → response contains checkout URL. Verify a local order record was created in the project's database with pending status. For multi-token payments, send two of the same Sandbox user's tokens in reverse binding order in `paymentInfo.userPaymentAccessToken` (comma-separated, up to four). Verify hosted checkout follows the supplied order, limits payment to these cards by default and offers other methods with `restrictAccessToken: false`. For MIT, send one request and reconcile the charged card and final status by inquiry. Keep tokens and card data out of reports. |
 | payment-success | **Payment success** | Use checkout URL from order-create → Playwright fills success test card (§1) → wait for terminal status. Verify: (1) order status updated to success in project database, (2) business logic executed (e.g., balance increased, credits added), (3) redirect URL correct on result page. |
 | payment-failure | **Payment failure** | Create new order via project endpoint → Playwright fills failure test card (§1) → wait for terminal status. Verify: (1) order status updated to failed in project database, (2) business logic NOT executed (e.g., balance unchanged), (3) redirect URL correct on result page. |
 | order-create-error | **Order creation failure** | Call project's order creation endpoint with invalid params (e.g., amount below minimum, or missing required fields) → Verify project returns user-friendly error message and local order is marked as failed (not left in pending). |
@@ -225,6 +225,9 @@ For non-card methods (e-wallets, bank transfers, etc.) in Sandbox:
 | order-capture | **预授权扣款** | 对支持 capture 的已授权订单调用 `order().capture()`，记录 `captureAmount`、原订单 ID 和响应 `orderStatus`，查询确认结果与实际扣款金额一致；失败或未知状态不发货，重复请求不重复履约。 |
 | subscription-update | **订阅金额更新** | 分别通过 `subscriptionRequest`、`subscriptionId` 调用 `subscription().update()`；覆盖 `amount`、`productInfo.scheduledAmounts` 和适用的 `trialPeriodAmount`。取得 manage URL，在 Sandbox 模拟后续目标周期，再以整数 `paymentDetails: 1` 查询，按数值比较每个目标 `period` 的 `orderAmount` 与更新计划；只核对更新响应不算生效验证。 |
 | subscription-manage | **订阅管理入口** | 调用 `subscription().manage()`，核对 `subscriptionRequest`、`subscriptionId`、`managementUrl` 与 `expiredAt`；在有效期内打开 URL，确认属于目标订阅，不与其他用户的订阅串单。 |
+| subscription-resume | **撤销预约取消** | 对 `ACTIVE` 订阅预约未来取消，查询确认 `scheduledCancelAt`。在生效前按 `subscriptionId` 调用 `subscription().resume()`，核对 `subscriptionRequest` 和 `subscriptionId`。再次查询确认仍为 `ACTIVE` 且预约时间已清空。重复撤销仍为 `ACTIVE`。 |
+| subscription-event-update | **订阅调价通知** | 用 `subscription().update()` 修改固定金额。验签 `SUBSCRIPTION_UPDATE_NOTIFICATION`，由 `onSubscriptionUpdate` 核对 `subscriptionRequest`、`subscriptionId` 及新 `amount`，与查询结果比对。重放同一通知，确认业务只处理一次。 |
+| subscription-event-cancellation-schedule | **预约取消通知** | 预约取消，按接入范围改期或撤销。逐次验签 `SUBSCRIPTION_CANCELLATION_SCHEDULE_NOTIFICATION`，由 `onSubscriptionCancellationSchedule` 核对 `subscriptionRequest`、`subscriptionId` 和 `ACTIVE`。`scheduledCancelAt` 应与查询一致，撤销后为空。重复通知不重复处理，不提前停权。 |
 | merchant-config-inquiry | **商户配置查询** | 调用 `merchantConfig().inquiry()`，使用本轮 `merchantId`，核对返回配置与该 MID 的签约配置一致；记录脱敏响应，不记录私钥或 API key。 |
 | wallet-inquiry | **收款地址查询** | 调用 `wallet().inquiry()`，核对返回的 `network`、`asset`、`payTo` 与请求网络、币种及平台收款地址一致。记录 `merchantId`；不得使用商户自行填写的地址替代返回值。 |
 
@@ -253,6 +256,8 @@ payment-success → refund-success → refund-inquiry, refund-webhook           
 subscription-create → subscription-inquiry, subscription-event-status, subscription-event-payment
 subscription-renewal → subscription-event-period-changed, subscription-event-payment, subscription-cancel  [Phase C2]
 subscription-change → subscription-change-inquiry, subscription-event-change    [Phase C2, only if upgrade/downgrade integrated]
+subscription-update → subscription-event-update    [Phase C2, price update integrated]
+scheduled cancellation → subscription-event-cancellation-schedule → subscription-resume (if integrated) → verify schedule cleared    [Phase C2]
 ```
 
 ---
@@ -379,6 +384,8 @@ Output a Waffo-team-facing Markdown report only when the final outcome is `FULL`
 | subscription-inquiry | PASS | - | - | {subscriptionRequest} | {subscriptionId} | - | - | 已验证 inquiry 状态 |
 | subscription-renewal | PASS | {paymentRequestId 如有} | {acquiringOrderId 如有} | {subscriptionRequest} | {subscriptionId} | - | - | 已验证续期通知和状态 |
 | subscription-cancel | PASS | - | - | {subscriptionRequest} | {subscriptionId} | - | - | 已验证取消和本地状态更新 |
+| subscription-update | PASS / N/A | - | - | {subscriptionRequest} | {subscriptionId} | - | - | 核对调整后的金额、查询结果和下一期实付金额 |
+| subscription-resume | PASS / N/A | - | - | {subscriptionRequest} | {subscriptionId} | - | - | 撤销后查询为 ACTIVE，scheduledCancelAt 已清空，重复撤销仍为 ACTIVE |
 | subscription-change | PASS / N/A | - | - | {subscriptionRequest} | {subscriptionId} | - | {originSubscriptionRequest} | 仅集成升降级时要求 |
 | subscription-change-inquiry | PASS / N/A | - | - | {subscriptionRequest} | {subscriptionId} | - | {originSubscriptionRequest} | 已验证 inquiry 状态与 change 结果一致 |
 
@@ -390,6 +397,8 @@ Output a Waffo-team-facing Markdown report only when the final outcome is `FULL`
 | subscription-event-period-changed | SUBSCRIPTION_PERIOD_CHANGED_NOTIFICATION | Subscription integrated | PASS / FAIL / WAFFO_SUPPORT_REQUIRED | - | - | {subscriptionRequest} | {subscriptionId} | - | renewal period evidence |
 | subscription-event-payment | PAYMENT_NOTIFICATION | Subscription integrated | PASS / FAIL / WAFFO_SUPPORT_REQUIRED | {paymentRequestId 如有} | {acquiringOrderId 如有} | {subscriptionRequest} | {subscriptionId} | - | 首次支付或续期支付通知证据 |
 | subscription-event-change | SUBSCRIPTION_CHANGE_NOTIFICATION | Upgrade/downgrade integrated | PASS / N/A / FAIL / WAFFO_SUPPORT_REQUIRED | - | - | {subscriptionRequest} | {subscriptionId} | {originSubscriptionRequest} | change result evidence |
+| subscription-event-update | SUBSCRIPTION_UPDATE_NOTIFICATION | Price update integrated | PASS / N/A / FAIL / WAFFO_SUPPORT_REQUIRED | - | - | {subscriptionRequest} | {subscriptionId} | - | new amount and inquiry |
+| subscription-event-cancellation-schedule | SUBSCRIPTION_CANCELLATION_SCHEDULE_NOTIFICATION | Scheduled cancellation or resume integrated | PASS / N/A / FAIL / WAFFO_SUPPORT_REQUIRED | - | - | {subscriptionRequest} | {subscriptionId} | - | scheduled time and ACTIVE status |
 
 ## Parameter Check
 

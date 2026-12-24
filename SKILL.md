@@ -58,6 +58,8 @@ Claude Code 可选配 `bin/waffo-claude-hook.js`：它在 Write/Edit 正式报�
 | Order Payment | `onPayment` | `PAYMENT_NOTIFICATION` |
 | Refund | `onRefund` | `REFUND_NOTIFICATION` |
 | Subscription | `onSubscriptionStatus`, `onSubscriptionPeriodChanged`, subscription-aware `onPayment` | `SUBSCRIPTION_STATUS_NOTIFICATION`, `SUBSCRIPTION_PERIOD_CHANGED_NOTIFICATION`, `PAYMENT_NOTIFICATION` |
+| Subscription price update | `onSubscriptionUpdate` | `SUBSCRIPTION_UPDATE_NOTIFICATION` |
+| Scheduled cancellation or resume | `onSubscriptionCancellationSchedule` | `SUBSCRIPTION_CANCELLATION_SCHEDULE_NOTIFICATION` |
 | Subscription Change (upgrade/downgrade) | `onSubscriptionChange` | `SUBSCRIPTION_CHANGE_NOTIFICATION` |
 
 Step 4 展示代码前和 Step 6 报告前，都要把必需集合与项目中的实际 SDK 注册调用逐项核对。`waffo-verify` 会忽略 manifest 自报的 handler、移除注释和字符串，并按 `features` 独立扫描 Node/Java/Go/Python/PHP 注册调用（成员访问符 `.` / `->` / `::` 通用）；缺少任一 handler 都会阻断正式报告。
@@ -245,6 +247,8 @@ Phases:
 | C1 | Refund success, inquiry, webhook |
 | C2 | Subscription create, inquiry, renewal, cancel; notification tests for `SUBSCRIPTION_STATUS_NOTIFICATION`, `SUBSCRIPTION_PERIOD_CHANGED_NOTIFICATION`, `PAYMENT_NOTIFICATION`; change/changeInquiry and `SUBSCRIPTION_CHANGE_NOTIFICATION` if upgrade/downgrade is integrated |
 | D | Passive verification, skill compliance review, Waffo-team-facing report |
+
+预约取消和立即取消共用 `cancel`。只接入预约或改期时，在验收清单中声明 `subscriptionSchedule`。接入撤销预约时声明 `subscriptionResume`，同时验证预约与撤销通知。只立即取消时两项都不要求。
 
 Phase A 前输出 Integration Test Plan Gate，将项目实际接入的 Waffo 接口与回调映射到必测/条件测试。按 `references/sdk-acceptance-coverage.json` 核对 `orderInquiry`、`orderCancel`、`orderCapture`、`subscriptionUpdate`、`subscriptionManage`、`merchantConfig`、`wallet` 等条件 feature；不能只按支付/退款/订阅三个大类选测试。未接入接口不要求执行，已接入接口漏测必须先补计划。SDK 发布与每日文档同步会从 SDK 能力真源查漏，新增接口/回调还必须补 Excel 及三语验收说明。这是项目集成验收，不是 SDK 全量发布测试。业务要求更严格时记录 `Coverage Basis: business-defined scope`，否则用 `Coverage Basis: minimum test set`。
 
