@@ -55,6 +55,16 @@ export function runStaticSpec(repoRoot) {
   assert('no phantom Java .productId( builder call', !/\.productId\(/.test(byLang.java.map((b) => b.code).join('\n')));
   assert('no Step 7 references (flow is Step 1-6)', !/Step 7/.test(stepText));
 
+  // Go resolves @latest without /v2 to v1, even when the build also requires v2.
+  for (const file of ['SKILL.md', 'references/go.md']) {
+    const text = fs.readFileSync(path.join(repoRoot, file), 'utf8');
+    assert(`${file}: install and import the Go v2 module`,
+      text.includes('go get github.com/waffo-com/waffo-go/v2@latest') &&
+      !/github\.com\/waffo-com\/waffo-go(?!\/v2(?:[\s"@/]|$))/.test(text));
+  }
+
+  assert('go: read webhook paymentInfo as a map', !refs.includes('n.Result.PaymentInfo.ProductName'));
+
   // --- order-create payload contract (goodsInfo + all three redirect URLs) ---
   const orderPatterns = {
     node: {

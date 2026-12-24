@@ -531,14 +531,186 @@ const CONDITIONAL_SOURCE = [
   'waffo.order().capture({});',
   'waffo.subscription().create({});',
   'waffo.subscription().update({});',
+  'waffo.subscription().resume({});',
   'waffo.subscription().manage({});',
   'waffo.merchantConfig().inquiry({});',
   'waffo.wallet().inquiry({});',
   'waffo.webhook().onPayment(() => {});',
   'waffo.webhook().onSubscriptionStatus(() => {});',
   'waffo.webhook().onSubscriptionPeriodChanged(() => {});',
+  'waffo.webhook().onSubscriptionUpdate(() => {});',
+  'waffo.webhook().onSubscriptionCancellationSchedule(() => {});',
 ].join('\n');
-const CONDITIONAL_FEATURES = ['orderInquiry', 'orderCancel', 'orderCapture', 'subscription', 'subscriptionUpdate', 'subscriptionManage', 'merchantConfig', 'wallet'];
+const CONDITIONAL_FEATURES = ['orderInquiry', 'orderCancel', 'orderCapture', 'subscription', 'subscriptionUpdate', 'subscriptionResume', 'subscriptionManage', 'merchantConfig', 'wallet'];
+
+test('resume and subscription events require separate evidence and handlers', () => {
+  const root = fixture();
+  write(root, 'src/integration.js', CONDITIONAL_SOURCE);
+  saveManifest(root, manifest(CONDITIONAL_FEATURES.filter(f => f !== 'subscriptionResume')));
+  assert.match(runVerify(root, '--gate', 'report').stderr, /Code uses "subscriptionResume"/);
+  for (const id of ['subscription-resume', 'subscription-event-update', 'subscription-event-cancellation-schedule']) {
+    const data = manifest(CONDITIONAL_FEATURES);
+    delete data.tests.find(row => row.id === id).identifiers.subscriptionId;
+    saveManifest(root, data);
+    assert.ok(runVerify(root, '--gate', 'report').stderr.includes('Test "' + id + '" identifiers.subscriptionId'));
+    data.tests = data.tests.filter(row => row.id !== id);
+    saveManifest(root, data);
+    assert.ok(runVerify(root, '--gate', 'report').stderr.includes('Required test "' + id + '" is missing'));
+  }
+  saveManifest(root, manifestV2(CONDITIONAL_FEATURES));
+  const report = runVerify(root, '--emit', 'report');
+  assert.strictEqual(report.status, 0, report.stderr);
+  const events = report.stdout.split('## Subscription Event Coverage')[1];
+  assert.match(events, /subscription-event-update \| SUBSCRIPTION_UPDATE_NOTIFICATION/);
+  assert.match(events, /subscription-event-cancellation-schedule \| SUBSCRIPTION_CANCELLATION_SCHEDULE_NOTIFICATION/);
+  for (const handler of ['onSubscriptionUpdate', 'onSubscriptionCancellationSchedule']) {
+    write(root, 'src/integration.js', CONDITIONAL_SOURCE.replace(handler, 'unregistered'));
+    assert.ok(runVerify(root, '--gate', 'report').stderr.includes('Required handler "' + handler + '"'));
+  }
+});
+
+test('exact event registrations count only for the matching subscription event', () => {
+  const root = fixture();
+  saveManifest(root, manifest(CONDITIONAL_FEATURES));
+  for (const call of [
+    "w.onEvent('SUBSCRIPTION_UPDATE_NOTIFICATION', callback)",
+    'w.OnEvent(core.EventSubscriptionUpdate, handler)',
+    'w->onEvent(WebhookEventType::SubscriptionUpdate, $handler)',
+    'w.on_event(WebhookEventType.SUBSCRIPTION_UPDATE_NOTIFICATION.value, handler)',
+    'w.onEvent(KnownWebhookEventType.SUBSCRIPTION_UPDATE_NOTIFICATION, cb)',
+    'w.onEvent(WebhookEventType.SUBSCRIPTION_UPDATE_NOTIFICATION, cb)',
+  ]) {
+    write(root, 'src/integration.js', CONDITIONAL_SOURCE
+      .replace('waffo.webhook().onSubscriptionUpdate(() => {})', call)
+      .replace('onSubscriptionCancellationSchedule(() => {})', 'onEvent("SUBSCRIPTION_CANCELLATION_SCHEDULE_NOTIFICATION", cb)'));
+    const result = runVerify(root, '--gate', 'report');
+    assert.strictEqual(result.status, 0, result.stderr);
+  }
+  for (const fake of [
+    '// w.onEvent("SUBSCRIPTION_UPDATE_NOTIFICATION", cb)',
+    "'w.onEvent(\"SUBSCRIPTION_UPDATE_NOTIFICATION\", cb)'",
+    'w.onEvent("SUBSCRIPTION_UPDATE_NOTIFICATION_X", cb)',
+    'w.onEvent("SUBSCRIPTION_UPDATE_NOTIFICATION", null)',
+    'w.onEvent("SUBSCRIPTION_CANCELLATION_SCHEDULE_NOTIFICATION", cb)',
+    'w.onSubscriptionUpdate(null)',
+  ]) {
+    write(root, 'src/integration.js', CONDITIONAL_SOURCE.replace('waffo.webhook().onSubscriptionUpdate(() => {})', fake));
+    assert.match(runVerify(root, '--gate', 'report').stderr, /Required handler "onSubscriptionUpdate"/, fake);
+  }
+});
+
+test('regional identifier prefixes are not placeholders', () => {
+  const root = fixture();
+  write(root, 'src/integration.js', CONDITIONAL_SOURCE);
+  const data = manifestV2(CONDITIONAL_FEATURES);
+  data.tests.find(row => row.id === 'subscription-resume').identifiers = { subscriptionRequest: 'NA.2026-0001', subscriptionId: 'NA:123' };
+  saveManifest(root, data);
+  const result = runVerify(root, '--gate', 'report');
+  assert.strictEqual(result.status, 0, result.stderr);
+});
+
+test('subscription receipts reject decorated placeholders in both identifiers', () => {
+  const root = fixture();
+  write(root, 'src/integration.js', CONDITIONAL_SOURCE);
+  for (const [id, request, subscription] of [
+    ['subscription-resume', '{{subscriptionRequest}}', 'undefined'],
+    ['subscription-resume', 'N/A (later)', 'pending'],
+    ['subscription-event-update', 'FIXME', 'placeholder text'],
+    ['subscription-event-update', 'TODO later', 'placeholder'],
+    ['subscription-event-update', 'TODO-1', 'pending_x'],
+    ['subscription-event-update', '待补充', 'TBD-123'],
+    ['subscription-event-cancellation-schedule', 'TBD.', '<id> extra'],
+  ]) {
+    const data = manifestV2(CONDITIONAL_FEATURES);
+    data.tests.find(row => row.id === id).identifiers = { subscriptionRequest: request, subscriptionId: subscription };
+    saveManifest(root, data);
+    const result = runVerify(root, '--gate', 'report');
+    assert.strictEqual(result.status, 2);
+    for (const key of ['subscriptionRequest', 'subscriptionId']) {
+      assert.ok(result.stderr.includes('Test "' + id + '" identifiers.' + key));
+    }
+  }
+});
+
+test('a price notification handler also requires price update evidence', () => {
+  const root = fixture();
+  saveManifest(root, manifest(['subscription']));
+  write(root, 'src/integration.py',
+    'w.webhook().on_payment(pay).on_subscription_status(status).on_subscription_period_changed(period).on_subscription_update(update)');
+  const result = runVerify(root, '--gate', 'report');
+  assert.strictEqual(result.status, 2);
+  assert.match(result.stderr, /Code uses "subscriptionUpdate"/);
+});
+
+test('scheduled cancellation cannot silently use immediate-only evidence', () => {
+  const root = fixture();
+  saveManifest(root, manifest(['subscription']));
+  const base = 'w.webhook().onPayment(pay).onSubscriptionStatus(status).onSubscriptionPeriodChanged(period);\n';
+  for (const call of [
+    'w.webhook().onSubscriptionCancellationSchedule(process);',
+    'const p = { scheduledCancelAt: at }; w.subscription().cancel(p, options);',
+    'params := &subscription.CancelSubscriptionParams{ScheduledCancelAt: at}; w.Subscription().Cancel(ctx, params, nil)',
+    'p = CancelSubscriptionParams(scheduled_cancel_at=at)\nw.subscription().cancel(p)',
+    'CancelSubscriptionParams p = CancelSubscriptionParams.builder().subscriptionId(id).scheduledCancelAt(at).build(); w.subscription().cancel(p);',
+    'const sub = w.subscription(); sub.cancel({scheduledCancelAt});',
+    "$s = $this->waffo->subscription(); $s->cancel(['scheduledCancelAt' => $at]);",
+    'const p = {subscriptionId: id}; p.scheduledCancelAt = at; w.subscription().cancel(p);',
+    'p = CancelSubscriptionParams(subscription_id=id)\np.scheduled_cancel_at = at\nw.subscription().cancel(p)',
+    'p := &subscription.CancelSubscriptionParams{SubscriptionID: id}; p.ScheduledCancelAt = &at; w.Subscription().Cancel(ctx, p, nil)',
+    'CancelSubscriptionParams p = new CancelSubscriptionParams(); p.setScheduledCancelAt(at); w.subscription().cancel(p);',
+    'const s = w.subscription(); const p = {scheduledCancelAt: at}; s.cancel(p);',
+    'w.onEvent("SUBSCRIPTION_CANCELLATION_SCHEDULE_NOTIFICATION", cb);',
+    'w.subscription().cancel({subscriptionId: id, scheduledCancelAt: future});',
+    'const p = { subscriptionId: id, scheduledCancelAt: future }; w.subscription().cancel(p);',
+    'const p = { subscriptionId: ids[0], scheduledCancelAt: future }; w.subscription().cancel(p);',
+    'const p: CancelParams = { metadata: { tag }, scheduledCancelAt: future }; w.subscription().cancel(p);',
+    "$params = ['scheduledCancelAt' => $at]; $w->subscription()->cancel($params);",
+    'p = {"scheduledCancelAt": future}\nw.subscription().cancel(p)',
+    'w.subscription().cancel({subscriptionId: getId(req.user()), scheduledCancelAt: future});',
+    'w.subscription().cancel({"subscriptionId": id, "scheduledCancelAt": future})',
+    "$w->subscription()->cancel(['subscriptionId' => $id, 'scheduledCancelAt' => $future]);",
+    'w.subscription().cancel(subscription_id=id, scheduled_cancel_at=future)',
+    'w.Subscription().Cancel(ctx, &subscription.CancelSubscriptionParams{SubscriptionID: id, ScheduledCancelAt: future})',
+    'w.subscription().cancel(CancelSubscriptionParams.builder().subscriptionId(id).scheduledCancelAt(future).build());',
+  ]) {
+    write(root, 'src/integration.js', base + call);
+    const result = runVerify(root, '--gate', 'report');
+    assert.strictEqual(result.status, 2, call);
+    assert.match(result.stderr, /Code uses "subscriptionSchedule"/);
+  }
+  write(root, 'src/integration.js', base + 'w.subscription().cancel({ subscriptionId: id }) // scheduledCancelAt\n' +
+    'w.subscription().cancel({ reason: "scheduledCancelAt" })\n' +
+    'w.subscription().cancel({ subscriptionId: id, scheduledCancelAt: undefined })\n' +
+    'w.subscription().cancel(CancelSubscriptionParams.builder().subscriptionId(id).scheduledCancelAt(null).build())\n' +
+    'const p = { scheduledCancelAt: future }; const now = { subscriptionId: id }; w.subscription().cancel(now);\n' +
+    'w.subscription().cancel(externalParams);\n' +
+    'const cleared = {scheduledCancelAt: at}; cleared.scheduledCancelAt = null; w.subscription().cancel(cleared);\n' +
+    'const direct = {subscriptionId:id}; other.scheduledCancelAt = at; w.subscription().cancel(direct); direct.scheduledCancelAt = at;\n' +
+    'const java = new CancelSubscriptionParams(); java.setScheduledCancelAt(null); w.subscription().cancel(java);\n' +
+    'const sub = w.subscription(); sub.cancel({ subscriptionId: id }); other.cancel({scheduledCancelAt});\n' +
+    'const unused = {scheduledCancelAt: at}; w.subscription().cancel(now, unused);\n' +
+    'w.Subscription().Cancel(ctx, &subscription.CancelSubscriptionParams{ScheduledCancelAt: nil}, nil);\n' +
+    'w.subscription().cancel(CancelSubscriptionParams(scheduled_cancel_at=None))\n' +
+    "$w->subscription()->cancel(['scheduledCancelAt' => null]);\n" +
+    'console.log(result.scheduledCancelAt);\n' +
+    'w.subscription().cancel(');
+  const immediate = runVerify(root, '--gate', 'report');
+  assert.strictEqual(immediate.status, 0, immediate.stderr);
+});
+
+test('schedule-only subscription requires its notification but not resume or price updates', () => {
+  const root = fixture();
+  write(root, 'src/checkout.py', [
+    'client.webhook().on_payment(pay).on_subscription_status(status).on_subscription_period_changed(period)',
+    'client.webhook().on_subscription_cancellation_schedule(schedule)',
+  ].join('\n'));
+  const data = manifest(['subscription', 'subscriptionSchedule']);
+  assert.ok(data.tests.some(row => row.id === 'subscription-event-cancellation-schedule'));
+  assert.ok(!data.tests.some(row => ['subscription-resume', 'subscription-event-update'].includes(row.id)));
+  saveManifest(root, data);
+  const result = runVerify(root, '--gate', 'report');
+  assert.strictEqual(result.status, 0, result.stderr);
+});
 
 test('cancel-only integration does not require a payment handler', () => {
   const root = fixture();

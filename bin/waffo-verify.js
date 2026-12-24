@@ -22,7 +22,9 @@ const FEATURE_REQUIRED_HANDLERS = {
   orderInquiry: [],
   orderCancel: [],
   orderCapture: ['onPayment'],
-  subscriptionUpdate: ['onSubscriptionPeriodChanged', 'onPayment'],
+  subscriptionUpdate: ['onSubscriptionPeriodChanged', 'onPayment', 'onSubscriptionUpdate'],
+  subscriptionSchedule: ['onSubscriptionCancellationSchedule'],
+  subscriptionResume: ['onSubscriptionCancellationSchedule'],
   subscriptionManage: [],
   merchantConfig: [],
   wallet: [],
@@ -44,13 +46,84 @@ function registrationPatterns(camelName) {
   );
 }
 
+// Only the two extension events support both a typed helper and exact-name registration.
+function subscriptionEventPatterns(name, event) {
+  const patterns = registrationPatterns('on' + name);
+  const literal = "(['\"`])" + event + '\\1';
+  const wire = '(?:' + literal + '|(?:Known)?WebhookEventType\\.' + event +
+    '(?:\\.value)?|WebhookEventType::' + name + '|(?:\\w+\\.)?Event' + name + ')';
+  const exact = new RegExp(MEMBER_ACCESS + '\\s*(?:onEvent|OnEvent|on_event)\\s*\\(\\s*' + wire + '\\s*,', 'g');
+  // Strings are visible only for the first argument. The call site and callback must be code.
+  const callback = /^\s*(?!null\b|nil\b|None\b|undefined\b)[^\s,)]/;
+  return [
+    ...patterns.map(pattern => new RegExp(pattern.source + callback.source.slice(1))),
+    (text, uncommented) => {
+      for (const call of uncommented.matchAll(exact)) {
+        if (text[call.index] !== ' ' && callback.test(text.slice(call.index + call[0].length))) return true;
+      }
+      return false;
+    },
+  ];
+}
+
 const HANDLER_REGISTRATION_PATTERNS = {
   onPayment: registrationPatterns('onPayment'),
   onRefund: registrationPatterns('onRefund'),
   onSubscriptionStatus: registrationPatterns('onSubscriptionStatus'),
   onSubscriptionPeriodChanged: registrationPatterns('onSubscriptionPeriodChanged'),
   onSubscriptionChange: registrationPatterns('onSubscriptionChange'),
+  onSubscriptionUpdate: subscriptionEventPatterns('SubscriptionUpdate', 'SUBSCRIPTION_UPDATE_NOTIFICATION'),
+  onSubscriptionCancellationSchedule: subscriptionEventPatterns('SubscriptionCancellationSchedule', 'SUBSCRIPTION_CANCELLATION_SCHEDULE_NOTIFICATION'),
 };
+
+// Comments and string contents are already masked in the structural view.
+function delimitedContents(text, start) {
+  const open = text[start];
+  const close = { '(': ')', '{': '}', '[': ']' }[open];
+  let depth = 1;
+  for (let i = start + 1; i < text.length; i++) {
+    if (text[i] === open) depth++;
+    if (text[i] === close && --depth === 0) return text.slice(start + 1, i);
+  }
+  return '';
+}
+
+function hasScheduledCancellation(text) {
+  const calls = /(?:(?:\.|->|::)\s*(?:subscription|Subscription)\s*\(\s*\)|(?<![\w$])(\$?[A-Za-z_]\w*))\s*(?:\.|->|::)\s*(cancel|Cancel)\s*\(/g;
+  const schedule = /\b(?:[sS]cheduledCancelAt|scheduled_cancel_at)\b(?!\s*(?:=>|[:=(])\s*(?:null|nil|None|undefined)\b)/;
+  for (const call of text.matchAll(calls)) {
+    const before = text.slice(0, call.index);
+    if (call[1]) {
+      const resources = /(?:^|[;\s])(\$?[A-Za-z_]\w*)\s*:?=\s*[\w$.]+(?:->\w+)*(?:\.|->|::)\s*(?:subscription|Subscription)\s*\(\s*\)/g;
+      if (![...before.matchAll(resources)].some(binding => binding[1] === call[1])) continue;
+    }
+    // Go takes a context before the request. A trailing options argument isn't the request.
+    const args = delimitedContents(text, call.index + call[0].length - 1);
+    const request = call[2] === 'Cancel' ? args.slice(args.indexOf(',') + 1) : args;
+    const variable = /^\s*&?(\$?[A-Za-z_]\w*)\s*(?:,|$)/.exec(request);
+    if (!variable) {
+      if (schedule.test(request)) return true;
+      continue;
+    }
+    // Follow one local assignment, including generated models and Java builder chains.
+    const assignments = /(?:^|[;\s])(\$?[A-Za-z_]\w*)\s*(?:(?::[\w.<>[\], ]*)?=(?!=|>)|(?:\.|->)\s*((?:[sS]cheduledCancelAt|scheduled_cancel_at)\s*=(?!=|>)|setScheduledCancelAt\s*\())\s*/g;
+    let value = '';
+    for (const binding of before.matchAll(assignments)) {
+      if (binding[1] !== variable[1]) continue;
+      const rhs = before.slice(binding.index + binding[0].length);
+      // The last assignment before cancel wins, including an explicit null clearing the date.
+      if (binding[2]) {
+        value = 'scheduledCancelAt=' + rhs.split(/[;\n]/, 1)[0];
+        continue;
+      }
+      const model = /^(?:&?[\w.]*CancelSubscriptionParams)?(?:\{|\[|\()/.exec(rhs);
+      value = model ? delimitedContents(rhs, model[0].length - 1) : '';
+      if (/^CancelSubscriptionParams\.builder\s*\(/.test(rhs)) value = rhs.split(';', 1)[0];
+    }
+    if (schedule.test(value)) return true;
+  }
+  return false;
+}
 
 const FEATURE_CODE_SIGNATURES = {
   order: [/\.\s*(?:order|Order)\s*\(\s*\)\s*\.\s*(?:create|Create)\s*\(/],
@@ -59,6 +132,7 @@ const FEATURE_CODE_SIGNATURES = {
     /\.\s*(?:refund|Refund)\s*\(\s*\)\s*\.\s*(?:inquiry|Inquiry)\s*\(/,
   ],
   subscription: [/\.\s*(?:subscription|Subscription)\s*\(\s*\)\s*\.\s*(?:create|Create)\s*\(/],
+  subscriptionSchedule: [...HANDLER_REGISTRATION_PATTERNS.onSubscriptionCancellationSchedule, hasScheduledCancellation],
   subscriptionChange: [
     /\.\s*(?:subscription|Subscription)\s*\(\s*\)\s*\.\s*(?:change|Change)\s*\(/,
     /\.\s*(?:subscription|Subscription)\s*\(\s*\)\s*\.\s*(?:changeInquiry|change_inquiry|ChangeInquiry)\s*\(/,
@@ -75,6 +149,8 @@ for (const entry of Object.values(ACCEPTANCE_COVERAGE.operations)) {
     MEMBER_ACCESS + '\\s*(?:' + spellings(entry.sdkMethod) + ')\\s*\\(',
   )];
 }
+
+FEATURE_CODE_SIGNATURES.subscriptionUpdate.push(...HANDLER_REGISTRATION_PATTERNS.onSubscriptionUpdate);
 
 const BASE_REQUIRED_DECISIONS = [
   'paymentSourceOfTruth',
@@ -129,7 +205,9 @@ const FEATURE_REQUIRED_TESTS = {
   orderInquiry: ['order-inquiry'],
   orderCancel: ['order-cancel'],
   orderCapture: ['order-capture'],
-  subscriptionUpdate: ['subscription-update'],
+  subscriptionUpdate: ['subscription-update', 'subscription-event-update'],
+  subscriptionSchedule: ['subscription-event-cancellation-schedule'],
+  subscriptionResume: ['subscription-resume', 'subscription-event-cancellation-schedule'],
   subscriptionManage: ['subscription-manage'],
   merchantConfig: ['merchant-config-inquiry'],
   wallet: ['wallet-inquiry'],
@@ -161,6 +239,9 @@ const TEST_IDENTIFIER_REQUIREMENTS = {
   'order-cancel': ['paymentRequestId', 'acquiringOrderId'],
   'order-capture': ['paymentRequestId', 'acquiringOrderId'],
   'subscription-update': ['subscriptionRequest', 'subscriptionId'],
+  'subscription-resume': ['subscriptionRequest', 'subscriptionId'],
+  'subscription-event-update': ['subscriptionRequest', 'subscriptionId'],
+  'subscription-event-cancellation-schedule': ['subscriptionRequest', 'subscriptionId'],
   'subscription-manage': ['subscriptionRequest', 'subscriptionId'],
   'merchant-config-inquiry': ['merchantId'],
   'wallet-inquiry': ['merchantId'],
@@ -365,6 +446,14 @@ function sanitizeSource(source, syntax) {
       structural += ' ';
       state = 'lineComment';
     } else if (ch === '"' || ch === "'" || (backtick && ch === '`')) {
+      // Keep only an explicit scheduling key in a dictionary, never a string value.
+      const scheduleKey = /^(['"])(scheduledCancelAt|scheduled_cancel_at)\1(?=\s*(?::|=>))/.exec(source.slice(i, i + 64));
+      if (scheduleKey) {
+        uncommented += scheduleKey[0];
+        structural += ' ' + scheduleKey[2] + ' ';
+        i += scheduleKey[0].length - 1;
+        continue;
+      }
       quote = ch;
       inTriple = triple && ch !== '`' && source.startsWith(ch.repeat(3), i);
       const width = inTriple ? 3 : 1;
@@ -399,6 +488,10 @@ function firstMatch(corpus, patterns, field = 'structural') {
   for (const { file, ...views } of corpus) {
     const text = views[field] || '';
     for (const pattern of candidates) {
+      if (typeof pattern === 'function') {
+        if (pattern(text, views.uncommented)) return file;
+        continue;
+      }
       if (pattern instanceof RegExp) pattern.lastIndex = 0;
       if (pattern instanceof RegExp ? pattern.test(text) : text.includes(pattern)) return file;
     }
@@ -459,7 +552,7 @@ function isConcreteIdentifier(value) {
   if (typeof value !== 'string') return false;
   const normalized = value.trim();
   if (!normalized) return false;
-  return !/^(?:-|n\/?a|none|null|unknown|todo|tbd|x+|\{[^}]*\}|<[^>]*>)$/i.test(normalized);
+  return !/^(?:-+|x+)$|^n\/?a(?:$|\s)|^(?:none|null|unknown|undefined|placeholder|pending|fixme|todo|tbd|待补充|待填写)(?:$|[\s.:\-_])|\{[^}]*\}|<[^>]*>/i.test(normalized);
 }
 
 function transcriptUserMessages(transcriptPath) {
@@ -552,7 +645,7 @@ function runChecks(root, corpus, manifest, options = {}) {
       seenFeatures.add(feature);
     }
   }
-  for (const feature of ['subscriptionChange', 'subscriptionUpdate', 'subscriptionManage']) {
+  for (const feature of ['subscriptionChange', 'subscriptionUpdate', 'subscriptionSchedule', 'subscriptionResume', 'subscriptionManage']) {
     if (seenFeatures.has(feature) && !seenFeatures.has('subscription')) {
       errors.push(`Feature "${feature}" requires "subscription" in the manifest.`);
     }
@@ -560,6 +653,8 @@ function runChecks(root, corpus, manifest, options = {}) {
 
   const inferredFeatures = inferFeaturesFromCode(corpus);
   for (const feature of inferredFeatures) {
+    // Resume already requires the scheduled cancellation event and its receipt.
+    if (feature === 'subscriptionSchedule' && seenFeatures.has('subscriptionResume')) continue;
     if (!seenFeatures.has(feature)) {
       const hit = firstMatch(corpus, FEATURE_CODE_SIGNATURES[feature]);
       errors.push(`Code uses "${feature}" near ${hit || 'source'}, but the manifest does not declare it.`);
@@ -951,6 +1046,8 @@ const SUBSCRIPTION_EVENT_ROWS = [
   ['subscription-event-period-changed', 'SUBSCRIPTION_PERIOD_CHANGED_NOTIFICATION', 'Subscription integrated'],
   ['subscription-event-payment', 'PAYMENT_NOTIFICATION', 'Subscription integrated'],
   ['subscription-event-change', 'SUBSCRIPTION_CHANGE_NOTIFICATION', 'Upgrade/downgrade integrated'],
+  ['subscription-event-update', 'SUBSCRIPTION_UPDATE_NOTIFICATION', 'Price update integrated'],
+  ['subscription-event-cancellation-schedule', 'SUBSCRIPTION_CANCELLATION_SCHEDULE_NOTIFICATION', 'Scheduled cancellation or resume integrated'],
 ];
 const SUBSCRIPTION_EVENT_IDS = new Set(SUBSCRIPTION_EVENT_ROWS.map(([id]) => id));
 const PASSING_STATUSES = new Set(['PASS', 'USED']);

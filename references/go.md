@@ -3,12 +3,12 @@
 ## Module
 
 ```
-github.com/waffo-com/waffo-go
+github.com/waffo-com/waffo-go/v2
 ```
 
 Install:
 ```bash
-go get github.com/waffo-com/waffo-go@latest
+go get github.com/waffo-com/waffo-go/v2@latest
 ```
 
 ---
@@ -23,8 +23,8 @@ import (
 	"os"
 	"sync"
 
-	waffogo "github.com/waffo-com/waffo-go"
-	"github.com/waffo-com/waffo-go/config"
+	waffogo "github.com/waffo-com/waffo-go/v2"
+	"github.com/waffo-com/waffo-go/v2/config"
 )
 
 var (
@@ -67,7 +67,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/waffo-com/waffo-go/types/order"
+	"github.com/waffo-com/waffo-go/v2/types/order"
 )
 
 type CreatePaymentInput struct {
@@ -193,8 +193,8 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/waffo-com/waffo-go/types/order"
-	"github.com/waffo-com/waffo-go/types/refund"
+	"github.com/waffo-com/waffo-go/v2/types/order"
+	"github.com/waffo-com/waffo-go/v2/types/refund"
 )
 
 func RefundOrder(ctx context.Context, acquiringOrderID, refundAmount, refundReason, notifyURL string) (*order.RefundOrderData, error) {
@@ -254,7 +254,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/waffo-com/waffo-go/types/subscription"
+	"github.com/waffo-com/waffo-go/v2/types/subscription"
 )
 
 type CreateSubscriptionInput struct {
@@ -485,7 +485,7 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"github.com/waffo-com/waffo-go/core"
+	"github.com/waffo-com/waffo-go/v2/core"
 )
 
 func WebhookHandler() gin.HandlerFunc {
@@ -504,7 +504,7 @@ func WebhookHandler() gin.HandlerFunc {
 			OnPayment(func(n *core.PaymentNotification) {
 				// NOTE: If Subscription is also integrated, route subscription payment notifications separately:
 				// if n.Result.PaymentInfo != nil {
-				//     pn := n.Result.PaymentInfo.ProductName
+				//     pn, _ := n.Result.PaymentInfo["productName"].(string)
 				//     if pn == "SUBSCRIPTION" || pn == "MINI_PROGRAM_SUBSCRIPTION" {
 				//         // Subscription integrations must test PAYMENT_NOTIFICATION.
 				//         // Handle or record the subscription payment attempt/retry, then skip one-time fulfillment.
@@ -538,7 +538,7 @@ func WebhookHandler() gin.HandlerFunc {
 				// Look up local record by subscriptionRequest (must have been created during subscription create)
 				// Key fields: n.Result.SubscriptionRequest, n.Result.SubscriptionStatus, n.Result.SubscriptionID
 				// ACTIVE → activate subscription / grant access
-				// MERCHANT_CANCELLED/USER_CANCELLED/EXPIRED/CLOSE → revoke access
+				// MERCHANT_CANCELLED/USER_CANCELLED/CHANNEL_CANCELLED/PLATFORM_CANCELLED/EXPIRED/CLOSE → apply the agreed access policy
 				log.Printf("Subscription status: subscriptionRequest=%s, status=%s, subscriptionID=%s",
 					n.Result.SubscriptionRequest, n.Result.SubscriptionStatus, n.Result.SubscriptionID)
 			}).
@@ -576,7 +576,7 @@ import (
 	"net/http"
 
 	"github.com/labstack/echo/v4"
-	"github.com/waffo-com/waffo-go/core"
+	"github.com/waffo-com/waffo-go/v2/core"
 )
 
 func WebhookEchoHandler(c echo.Context) error {
@@ -592,7 +592,7 @@ func WebhookEchoHandler(c echo.Context) error {
 	handler := client.Webhook().
 		OnPayment(func(n *core.PaymentNotification) {
 			// NOTE: If Subscription is also integrated, uncomment this filter:
-			// pn := n.Result.PaymentInfo.ProductName
+			// pn, _ := n.Result.PaymentInfo["productName"].(string)
 			// if pn == "SUBSCRIPTION" || pn == "MINI_PROGRAM_SUBSCRIPTION" { return }
 			log.Printf("Payment: status=%s", n.Result.OrderStatus)
 		}).
@@ -618,7 +618,7 @@ import (
 	"log"
 
 	"github.com/gofiber/fiber/v2"
-	"github.com/waffo-com/waffo-go/core"
+	"github.com/waffo-com/waffo-go/v2/core"
 )
 
 func WebhookFiberHandler(c *fiber.Ctx) error {
@@ -630,7 +630,7 @@ func WebhookFiberHandler(c *fiber.Ctx) error {
 	handler := client.Webhook().
 		OnPayment(func(n *core.PaymentNotification) {
 			// NOTE: If Subscription is also integrated, uncomment this filter:
-			// pn := n.Result.PaymentInfo.ProductName
+			// pn, _ := n.Result.PaymentInfo["productName"].(string)
 			// if pn == "SUBSCRIPTION" || pn == "MINI_PROGRAM_SUBSCRIPTION" { return }
 			log.Printf("Payment: status=%s", n.Result.OrderStatus)
 		}).
@@ -661,9 +661,9 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	waffogo "github.com/waffo-com/waffo-go"
-	"github.com/waffo-com/waffo-go/config"
-	"github.com/waffo-com/waffo-go/types/order"
+	waffogo "github.com/waffo-com/waffo-go/v2"
+	"github.com/waffo-com/waffo-go/v2/config"
+	"github.com/waffo-com/waffo-go/v2/types/order"
 )
 
 func hasCredentials() bool {
@@ -794,7 +794,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/waffo-com/waffo-go/types/merchant"
+	"github.com/waffo-com/waffo-go/v2/types/merchant"
 )
 
 func GetMerchantConfig(ctx context.Context) (*merchant.InquiryMerchantConfigData, error) {
