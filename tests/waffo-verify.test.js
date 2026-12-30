@@ -599,6 +599,49 @@ test('exact event registrations count only for the matching subscription event',
   }
 });
 
+test('business methods are not SDK event registrations', () => {
+  const root = fixture();
+  const base = 'w.webhook().onPayment(pay).onSubscriptionStatus(status).onSubscriptionPeriodChanged(period);\n';
+  for (const method of ['onSubscriptionUpdate', 'onSubscriptionCancellationSchedule']) {
+    const business = 'const billing = { ' + method + '(sub) { this.last = sub } }; billing.' + method + '(sub);';
+    write(root, 'src/integration.js', base + business);
+    saveManifest(root, manifest(['subscription']));
+    assert.strictEqual(runVerify(root, '--gate', 'report').status, 0, method);
+
+    const without = CONDITIONAL_SOURCE.replace('waffo.webhook().' + method + '(() => {});', '');
+    saveManifest(root, manifest(CONDITIONAL_FEATURES));
+    for (const invalid of [business, 'let billing = w.webhook(); billing = other; billing.' + method + '(sub);']) {
+      write(root, 'src/integration.js', without + invalid);
+      assert.ok(runVerify(root, '--gate', 'report').stderr.includes('Required handler "' + method + '"'), invalid);
+    }
+    for (const handler of [
+      'w.webhook().onPayment((v) => save(v)).' + method + '(cb);',
+      'const h = w.webhook(); h.' + method + '(cb);',
+      'const h = await w.webhook(); h.' + method + '(cb);',
+      'WebhookHandler h = factory.create(); h.' + method + '(cb);',
+      'Service(WebhookHandler handler) { this.handler = handler; } this.handler.' + method + '(cb);',
+      'private WebhookHandler $handler; $this->handler->' + method + '($cb);',
+      'function register(h: WebhookHandler) { h.' + method + '(cb); }',
+    ]) {
+      write(root, 'src/integration.js', without + handler);
+      const result = runVerify(root, '--gate', 'report');
+      assert.strictEqual(result.status, 0, result.stderr);
+    }
+  }
+});
+
+test('numbered merchant identifiers may start with pending or none', () => {
+  const root = fixture();
+  write(root, 'src/integration.js', CONDITIONAL_SOURCE);
+  const data = manifestV2(CONDITIONAL_FEATURES);
+  data.tests.find(row => row.id === 'subscription-resume').identifiers = { subscriptionRequest: 'pending_order_1001', subscriptionId: 'none-001' };
+  data.tests.find(row => row.id === 'subscription-event-update').identifiers = { subscriptionRequest: 'pending-20261230-0001', subscriptionId: 'none-2026-01' };
+  data.tests.find(row => row.id === 'subscription-event-cancellation-schedule').identifiers.subscriptionRequest = 'pending_7f3a9c';
+  saveManifest(root, data);
+  const result = runVerify(root, '--gate', 'report');
+  assert.strictEqual(result.status, 0, result.stderr);
+});
+
 test('regional identifier prefixes are not placeholders', () => {
   const root = fixture();
   write(root, 'src/integration.js', CONDITIONAL_SOURCE);
@@ -642,6 +685,150 @@ test('a price notification handler also requires price update evidence', () => {
   assert.match(result.stderr, /Code uses "subscriptionUpdate"/);
 });
 
+test('generated cancellation request models require schedule evidence unless cleared', () => {
+  const root = fixture();
+  saveManifest(root, manifest(['subscription']));
+  const base = 'w.webhook().onPayment(pay).onSubscriptionStatus(status).onSubscriptionPeriodChanged(period);\n';
+  for (const call of [
+    "$p = new SubscriptionCancelRequest(['scheduledCancelAt' => $time]); $w->subscription()->cancel($p);",
+    "$p = new \\Waffo\\Model\\Generated\\SubscriptionCancelRequest(['scheduledCancelAt' => $time]); $w->subscription()->cancel($p);",
+    "$p = SubscriptionCancelRequest::fromArray(['scheduledCancelAt' => $time]); $w->subscription()->cancel($p);",
+    'p = SubscriptionCancelRequest(subscription_id=id, scheduled_cancel_at=at)\nw.subscription().cancel(p)',
+  ]) {
+    write(root, 'src/integration.js', base + call);
+    const result = runVerify(root, '--gate', 'report');
+    assert.strictEqual(result.status, 2, call);
+    assert.match(result.stderr, /Code uses "subscriptionSchedule"/);
+  }
+  for (const call of [
+    "$p = new SubscriptionCancelRequest(['scheduledCancelAt' => null]); $w->subscription()->cancel($p);",
+    'p = SubscriptionCancelRequest(scheduled_cancel_at=at)\np.scheduled_cancel_at = None\nw.subscription().cancel(p)',
+  ]) {
+    write(root, 'src/integration.js', base + call);
+    const result = runVerify(root, '--gate', 'report');
+    assert.strictEqual(result.status, 0, result.stderr);
+  }
+});
+
+test('PHP event registrations accept SDK class paths and callable names only at call sites', () => {
+  const root = fixture();
+  saveManifest(root, manifest(CONDITIONAL_FEATURES));
+  const base = CONDITIONAL_SOURCE.replace('waffo.webhook().onSubscriptionUpdate(() => {})', '');
+  write(root, 'src/integration.js', base);
+  for (const call of [
+    "$h->onEvent(\\Waffo\\Webhook\\WebhookEventType::SubscriptionUpdate, $cb);",
+    "$h->onEvent('SUBSCRIPTION_UPDATE_NOTIFICATION', 'handleUpdate');",
+    "$h->onSubscriptionUpdate('Billing::handleUpdate');",
+  ]) {
+    write(root, 'src/callback.php', '<?php $h = $w->webhook(); ' + call);
+    const result = runVerify(root, '--gate', 'report');
+    assert.strictEqual(result.status, 0, result.stderr);
+  }
+  for (const call of [
+    "$h->onEvent('SUBSCRIPTION_UPDATE_NOTIFICATION', '');",
+    "$h->onSubscriptionUpdate('not a callable');",
+    "// $h->onSubscriptionUpdate('handleUpdate');",
+    "echo \"$h->onSubscriptionUpdate('handleUpdate')\";",
+  ]) {
+    write(root, 'src/callback.php', '<?php $h = $w->webhook(); ' + call);
+    assert.match(runVerify(root, '--gate', 'report').stderr, /Required handler "onSubscriptionUpdate"/);
+  }
+  write(root, 'src/callback.php', '');
+  write(root, 'src/integration.js', base + "w.webhook().onSubscriptionUpdate('handleUpdate');");
+  assert.match(runVerify(root, '--gate', 'report').stderr, /Required handler "onSubscriptionUpdate"/);
+});
+
+test('subscription resources and handler assignments respect local bindings', () => {
+  const root = fixture();
+  const base = 'w.webhook().onPayment(pay).onSubscriptionStatus(status).onSubscriptionPeriodChanged(period);\n';
+  saveManifest(root, manifest(['subscription']));
+  for (const action of [
+    'this.subs = w.subscription(); subs.cancel({scheduledCancelAt:t});',
+    'subs = w.subscription(); this.subs.cancel({scheduledCancelAt:t});',
+    'const sub = w.subscription(); const run = ()=>sub.cancel({scheduledCancelAt:t});',
+    's.subs = w.Subscription(); s.subs.Cancel(ctx, &subscription.CancelSubscriptionParams{ScheduledCancelAt: t}, nil)',
+  ]) {
+    write(root, 'src/integration.js', base + action);
+    assert.match(runVerify(root, '--gate', 'report').stderr, /Code uses "subscriptionSchedule"/, action);
+  }
+  write(root, 'src/integration.js', base + 'this.subs = w.subscription(); other.subs.cancel({scheduledCancelAt:t});');
+  assert.strictEqual(runVerify(root, '--gate', 'report').status, 0);
+  const unrelated = 'function a(h: WebhookHandler) {} const h = billing; h.onSubscriptionUpdate(sub);';
+  write(root, 'src/integration.js', base + unrelated);
+  assert.strictEqual(runVerify(root, '--gate', 'report').status, 0);
+  saveManifest(root, manifest(CONDITIONAL_FEATURES));
+  write(root, 'src/integration.js', CONDITIONAL_SOURCE.replace('waffo.webhook().onSubscriptionUpdate(() => {})', ''));
+  write(root, 'src/events.py', 'handler = w.webhook()\nf(handler=other)\nhandler.on_subscription_update(cb)');
+  const result = runVerify(root, '--gate', 'report');
+  assert.strictEqual(result.status, 0, result.stderr);
+});
+
+test('dedicated webhook helpers accept factory results, declared handlers and safe access', () => {
+  const root = fixture();
+  saveManifest(root, manifest(['subscription', 'subscriptionSchedule']));
+  write(root, 'src/base.js', 'w.webhook().onPayment(pay).onSubscriptionStatus(status).onSubscriptionPeriodChanged(period);');
+  for (const [file, source] of [
+    ['events.js', 'const h = getWaffo().webhook(); h.onSubscriptionCancellationSchedule(cb);'],
+    ['events.ts', 'const h = client.webhook(); h?.onSubscriptionCancellationSchedule(cb);'],
+    ['events.php', '<?php $h = app(Waffo::class)->webhook(); $h->onSubscriptionCancellationSchedule($cb);'],
+    ['events.py', 'def reg(handler: Optional["WebhookHandler"]):\n    if handler: handler.on_subscription_cancellation_schedule(cb)'],
+    ['events.py', 'def reg(handler: Optional[WebhookHandler]):\n    if handler: handler.on_subscription_cancellation_schedule(cb)'],
+    ['events.py', 'def reg(handler: "WebhookHandler"):\n    handler.on_subscription_cancellation_schedule(cb)'],
+    ['Events.kt', 'val h = w.webhook(); f(h = h); h.onSubscriptionCancellationSchedule(cb)'],
+  ]) {
+    write(root, 'src/' + file, source);
+    const result = runVerify(root, '--gate', 'report');
+    assert.strictEqual(result.status, 0, source + result.stderr);
+    write(root, 'src/' + file, '');
+  }
+  for (const [file, source] of [
+    ['events.js', 'const h = getWaffo(); other.webhook(); h?.onSubscriptionCancellationSchedule(cb);'],
+    ['events.py', 'label = "handler: WebhookHandler"\nhandler.on_subscription_cancellation_schedule(cb)'],
+  ]) {
+    write(root, 'src/' + file, source);
+    assert.match(runVerify(root, '--gate', 'report').stderr, /Required handler "onSubscriptionCancellationSchedule"/);
+    write(root, 'src/' + file, '');
+  }
+});
+
+test('PHP nullsafe calls and Python typed aliases keep the schedule gate', () => {
+  const root = fixture();
+  saveManifest(root, manifest(['subscription']));
+  write(root, 'src/base.js', 'w.webhook().onPayment(pay).onSubscriptionStatus(status).onSubscriptionPeriodChanged(period);');
+  const php = "<?php $p = new SubscriptionCancelRequest(['subscriptionId'=>$id, 'scheduledCancelAt'=>$at]); ";
+  const py = 'p = SubscriptionCancelRequest(subscription_id=s, merchant_id=m, requested_at=t, scheduled_cancel_at=at)\n';
+  for (const [file, code] of [
+    ['merchant.php', php + '$w->subscription()?->cancel($p);'],
+    ['merchant.php', php + '$sub = $w?->subscription(); $sub?->cancel($p);'],
+    ['merchant.py', py + 'w.subscription().cancel(options=self.opts, params=p)'],
+    ['merchant.php', php + '$w->subscription()->cancel(options: $this->options, params: $p);'],
+    ['merchant.py', py + 'w.subscription().cancel(options=options, params=p)'],
+    ['merchant.py', py + 'w.subscription().cancel(params=p, options=options)'],
+    ['merchant.php', php + '$w->subscription()->cancel(params: $p);'],
+    ['merchant.py', py + 'sub: Optional[SubscriptionResource] = getWaffo().subscription()\nsub.cancel(p)'],
+    ['merchant.py', py + 'sub: SubscriptionResource = w.subscription()\nsub.cancel(p)'],
+    ['merchant.py', py + 'self.client.subs = w.subscription()\nself.client.subs.cancel(p)'],
+    ['merchant.py', py + 'w.subscription() \\\n    .cancel(p)'],
+  ]) {
+    write(root, 'src/' + file, code);
+    const result = runVerify(root, '--gate', 'report');
+    assert.strictEqual(result.status, 2, code);
+    assert.match(result.stderr, /Code uses "subscriptionSchedule"/, code);
+    write(root, 'src/' + file, '');
+  }
+  write(root, 'src/merchant.php', php.replace('=>$at', '=>null') + '$w->subscription()?->cancel($p);');
+  write(root, 'src/merchant.py', py + 'sub: SubscriptionResource = w.subscription()\nother.cancel(p)');
+  assert.strictEqual(runVerify(root, '--gate', 'report').status, 0);
+  write(root, 'src/merchant.py', py.replace('=at', '=None') + 'w.subscription().cancel(params=p)');
+  assert.strictEqual(runVerify(root, '--gate', 'report').status, 0);
+  write(root, 'src/merchant.py', py + 'now = {"subscriptionId": s}\nw.subscription().cancel(options=opts(a, params=p), params=now)');
+  assert.strictEqual(runVerify(root, '--gate', 'report').status, 0);
+  saveManifest(root, manifest(['subscription', 'subscriptionSchedule']));
+  write(root, 'src/merchant.php', "<?php $h = $w->webhook(); $h->onSubscriptionCancellationSchedule('\\\\App\\\\Billing::handleSchedule');");
+  const handled = runVerify(root, '--gate', 'report');
+  assert.strictEqual(handled.status, 0, handled.stderr);
+});
+
 test('scheduled cancellation cannot silently use immediate-only evidence', () => {
   const root = fixture();
   saveManifest(root, manifest(['subscription']));
@@ -653,6 +840,8 @@ test('scheduled cancellation cannot silently use immediate-only evidence', () =>
     'p = CancelSubscriptionParams(scheduled_cancel_at=at)\nw.subscription().cancel(p)',
     'CancelSubscriptionParams p = CancelSubscriptionParams.builder().subscriptionId(id).scheduledCancelAt(at).build(); w.subscription().cancel(p);',
     'const sub = w.subscription(); sub.cancel({scheduledCancelAt});',
+    'this.subs = w.subscription(); this.subs.cancel({scheduledCancelAt});',
+    'w.subscription().cancel(scheduled_cancel_at=None if immediate else future)',
     "$s = $this->waffo->subscription(); $s->cancel(['scheduledCancelAt' => $at]);",
     'const p = {subscriptionId: id}; p.scheduledCancelAt = at; w.subscription().cancel(p);',
     'p = CancelSubscriptionParams(subscription_id=id)\np.scheduled_cancel_at = at\nw.subscription().cancel(p)',

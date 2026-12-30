@@ -46,24 +46,63 @@ function registrationPatterns(camelName) {
   );
 }
 
+// A business object may have a method with the same name. Follow the registration
+// chain back to webhook(), a local handler binding, or a typed WebhookHandler.
+function isWebhookReceiver(before, file) {
+  let receiver = before.trimEnd();
+  while (receiver.endsWith(')')) {
+    let i = receiver.length - 1;
+    let depth = 1;
+    while (i > 0 && depth) {
+      const ch = receiver[--i];
+      if (ch === ')') depth++;
+      if (ch === '(') depth--;
+    }
+    const callee = receiver.slice(0, i).trimEnd();
+    if (/(?:\.|->)[Ww]ebhook$|\b(?:New)?WebhookHandler$/.test(callee)) return true;
+    const previous = /(?:\.|->)\s*[Oo]n[A-Z_]\w*$/.exec(callee);
+    if (!previous) return false;
+    receiver = callee.slice(0, previous.index).trimEnd();
+  }
+  const local = /(\$?[A-Za-z_]\w*)$/.exec(receiver);
+  if (!local) return false;
+  const id = local[1].replace('$', '\\$');
+  const prefix = receiver.slice(0, local.index);
+  const binding = new RegExp('(?<![\\w$])' + id + '(?:\\s*:\\s*[\\w.]+)?\\s*:?=(?![=>])\\s*', 'g');
+  const last = [...prefix.matchAll(binding)].filter(match =>
+    !/\.(?:py|kt)$/i.test(file) || !/[(,]\s*$/.test(prefix.slice(0, match.index))).pop();
+  if (last) {
+    const rhs = prefix.slice(last.index + last[0].length);
+    if (/^(?:await\s+)?(?:[\w$.]+(?:->\w+)*(?:\([^();]*\))?(?:\.|->)\s*[Ww]ebhook|(?:new\s+)?[\w.\\]*\b(?:New)?WebhookHandler)\s*\(/.test(rhs)) return true;
+    // A fresh untyped binding shadows typed parameters in unrelated scopes.
+    if (!last[0].includes(':') && /\b(?:const|let|var)\s*$/.test(prefix.slice(0, last.index))) return false;
+  }
+  const field = prefix.endsWith('->') ? '\\$' + id : id;
+  const typed = new RegExp('\\bWebhookHandler\\s+' + field + '(?!\\w)|(?<![\\w$])' + id + '(?:\\s*:\\s*|\\s+)(?:[\\w.]*Optional\\[\\s*)?[*\\w.]*\\bWebhookHandler\\b');
+  return typed.test(prefix);
+}
+
 // Only the two extension events support both a typed helper and exact-name registration.
 function subscriptionEventPatterns(name, event) {
   const patterns = registrationPatterns('on' + name);
   const literal = "(['\"`])" + event + '\\1';
   const wire = '(?:' + literal + '|(?:Known)?WebhookEventType\\.' + event +
-    '(?:\\.value)?|WebhookEventType::' + name + '|(?:\\w+\\.)?Event' + name + ')';
+    '(?:\\.value)?|(?:\\\\?Waffo\\\\Webhook\\\\)?WebhookEventType::' + name + '|(?:\\w+\\.)?Event' + name + ')';
   const exact = new RegExp(MEMBER_ACCESS + '\\s*(?:onEvent|OnEvent|on_event)\\s*\\(\\s*' + wire + '\\s*,', 'g');
-  // Strings are visible only for the first argument. The call site and callback must be code.
+  // PHP also accepts a quoted function name or a static method as a callable.
+  const phpCallable = /^\s*(['"])\\{0,2}[A-Za-z_]\w*(?:\\{1,2}[A-Za-z_]\w*)*(?:::[A-Za-z_]\w*)?\1\s*[,)]/;
   const callback = /^\s*(?!null\b|nil\b|None\b|undefined\b)[^\s,)]/;
-  return [
-    ...patterns.map(pattern => new RegExp(pattern.source + callback.source.slice(1))),
-    (text, uncommented) => {
-      for (const call of uncommented.matchAll(exact)) {
-        if (text[call.index] !== ' ' && callback.test(text.slice(call.index + call[0].length))) return true;
+  return [...patterns.map(p => new RegExp(p.source, 'g')), exact].map(pattern =>
+    (text, uncommented, file) => {
+      for (const call of uncommented.matchAll(pattern)) {
+        if (text[call.index] === ' ') continue;
+        if (pattern !== exact && !isWebhookReceiver(text.slice(0, call.index), file)) continue;
+        const start = call.index + call[0].length;
+        if (callback.test(text.slice(start))) return true;
+        if (/\.php$/i.test(file) && phpCallable.test(uncommented.slice(start))) return true;
       }
       return false;
-    },
-  ];
+    });
 }
 
 const HANDLER_REGISTRATION_PATTERNS = {
@@ -89,18 +128,21 @@ function delimitedContents(text, start) {
 }
 
 function hasScheduledCancellation(text) {
-  const calls = /(?:(?:\.|->|::)\s*(?:subscription|Subscription)\s*\(\s*\)|(?<![\w$])(\$?[A-Za-z_]\w*))\s*(?:\.|->|::)\s*(cancel|Cancel)\s*\(/g;
-  const schedule = /\b(?:[sS]cheduledCancelAt|scheduled_cancel_at)\b(?!\s*(?:=>|[:=(])\s*(?:null|nil|None|undefined)\b)/;
+  const calls = /(?:(?:\.|->|::)\s*(?:subscription|Subscription)\s*\(\s*\)|(?<![\w$.])(?<!->)((?:(?:\w+\.)+|\$this->)?\$?[A-Za-z_]\w*))\s*(?:\.|->|::)\s*(cancel|Cancel)\s*\(/g;
+  const schedule = /\b(?:[sS]cheduledCancelAt|scheduled_cancel_at)\b(?!\s*(?:=>|[:=(])\s*(?:null|nil|None|undefined)\b(?!\s+if\b))/;
   for (const call of text.matchAll(calls)) {
     const before = text.slice(0, call.index);
     if (call[1]) {
-      const resources = /(?:^|[;\s])(\$?[A-Za-z_]\w*)\s*:?=\s*[\w$.]+(?:->\w+)*(?:\.|->|::)\s*(?:subscription|Subscription)\s*\(\s*\)/g;
-      if (![...before.matchAll(resources)].some(binding => binding[1] === call[1])) continue;
+      const resources = /(?:^|[;\s])((?:(?:\w+\.)+|\$this->)?\$?[A-Za-z_]\w*)\s*(?::\s*[\w.]+(?:\[[\w.]+\])?)?\s*:?=\s*[\w$.]+(?:->\w+)*(?:\([^();]*\))?(?:\.|->|::)\s*(?:subscription|Subscription)\s*\(\s*\)/g;
+      const resource = call[1].replace(/^this\./, '');
+      if (![...before.matchAll(resources)].some(binding => binding[1].replace(/^this\./, '') === resource)) continue;
     }
     // Go takes a context before the request. A trailing options argument isn't the request.
     const args = delimitedContents(text, call.index + call[0].length - 1);
     const request = call[2] === 'Cancel' ? args.slice(args.indexOf(',') + 1) : args;
-    const variable = /^\s*&?(\$?[A-Za-z_]\w*)\s*(?:,|$)/.exec(request);
+    // With named arguments, options can come first and can itself contain a call.
+    const variable = /^\s*(?:params\s*[:=]\s*)?&?(\$?[A-Za-z_]\w*)\s*(?:,|$)/.exec(request)
+      || /^\s*options\s*[:=][\s\S]*,\s*params\s*[:=]\s*(\$?[A-Za-z_]\w*)\s*,?\s*$/.exec(request);
     if (!variable) {
       if (schedule.test(request)) return true;
       continue;
@@ -116,7 +158,7 @@ function hasScheduledCancellation(text) {
         value = 'scheduledCancelAt=' + rhs.split(/[;\n]/, 1)[0];
         continue;
       }
-      const model = /^(?:&?[\w.]*CancelSubscriptionParams)?(?:\{|\[|\()/.exec(rhs);
+      const model = /^(?:&?[\w.]*CancelSubscriptionParams|(?:new\s+)?[\w.\\]*SubscriptionCancelRequest(?:\s*::\s*fromArray)?)?\s*[{[(]/.exec(rhs);
       value = model ? delimitedContents(rhs, model[0].length - 1) : '';
       if (/^CancelSubscriptionParams\.builder\s*\(/.test(rhs)) value = rhs.split(';', 1)[0];
     }
@@ -368,12 +410,12 @@ function collectSourceFiles(root) {
 // uses a private field (`this.#ready`), which would hide a real handler registration.
 function commentSyntax(file) {
   const ext = path.extname(file).toLowerCase();
-  if (ext === '.py') return { slash: false, block: false, hash: true, backtick: false, triple: true };
+  if (ext === '.py') return { slash: false, block: false, hash: true, backtick: false, triple: true, python: true };
   if (ext === '.rb') return { slash: false, block: false, hash: true, backtick: true, triple: false };
-  if (ext === '.php') return { slash: true, block: true, hash: true, backtick: true, triple: false };
+  if (ext === '.php') return { slash: true, block: true, hash: true, backtick: true, triple: false, safeAccess: '?->' };
   // C-like family: JS/TS/JSX/TSX/MJS/CJS/Java/Go/Kotlin/C#. `#` is NOT a comment here
   // (JS private fields, C# preprocessor), and backtick is a string (Go raw strings).
-  return { slash: true, block: true, hash: false, backtick: true, triple: false };
+  return { slash: true, block: true, hash: false, backtick: true, triple: false, safeAccess: '?.' };
 }
 
 // Produce one view without comments and another without comments or strings.
@@ -431,6 +473,9 @@ function sanitizeSource(source, syntax) {
       continue;
     }
 
+    // Normalize code only. Keep both views aligned for exact-event callback checks.
+    if (ch === '?' && syntax?.safeAccess && source.startsWith(syntax.safeAccess, i)) continue;
+    if (syntax?.python && ch === '\\' && (next === '\n' || next === '\r')) continue;
     if (slash && ch === '/' && next === '/') {
       uncommented += '  ';
       structural += '  ';
@@ -453,6 +498,16 @@ function sanitizeSource(source, syntax) {
         structural += ' ' + scheduleKey[2] + ' ';
         i += scheduleKey[0].length - 1;
         continue;
+      }
+      // Python forward references are types when they follow a declaration colon.
+      if (syntax?.python && /:\s*(?:[\w.]*Optional\[\s*)?$/.test(structural.slice(-64))) {
+        const annotation = /^(['"])((?:\w+\.)*WebhookHandler)\1/.exec(source.slice(i, i + 128));
+        if (annotation) {
+          uncommented += annotation[0];
+          structural += ' ' + annotation[2] + ' ';
+          i += annotation[0].length - 1;
+          continue;
+        }
       }
       quote = ch;
       inTriple = triple && ch !== '`' && source.startsWith(ch.repeat(3), i);
@@ -489,7 +544,7 @@ function firstMatch(corpus, patterns, field = 'structural') {
     const text = views[field] || '';
     for (const pattern of candidates) {
       if (typeof pattern === 'function') {
-        if (pattern(text, views.uncommented)) return file;
+        if (pattern(text, views.uncommented, file)) return file;
         continue;
       }
       if (pattern instanceof RegExp) pattern.lastIndex = 0;
@@ -552,6 +607,7 @@ function isConcreteIdentifier(value) {
   if (typeof value !== 'string') return false;
   const normalized = value.trim();
   if (!normalized) return false;
+  if (/^(?:none|pending)[-_](?=[\w-]*\d)[a-z0-9]+(?:[-_][a-z0-9]+)*$/i.test(normalized)) return true;
   return !/^(?:-+|x+)$|^n\/?a(?:$|\s)|^(?:none|null|unknown|undefined|placeholder|pending|fixme|todo|tbd|待补充|待填写)(?:$|[\s.:\-_])|\{[^}]*\}|<[^>]*>/i.test(normalized);
 }
 
