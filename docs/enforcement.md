@@ -165,9 +165,15 @@ Claude hook 对 schemaVersion 2 的项目额外执行两件事：写入内容与
 
 ### Feature 与 handler
 
-`features` 支持 `order`、`refund`、`subscription`、`subscriptionChange`，以及条件能力 `orderInquiry`、`orderCancel`、`orderCapture`、`subscriptionUpdate`、`subscriptionSchedule`、`subscriptionResume`、`subscriptionManage`、`merchantConfig`、`wallet`。订阅条件能力同时要求声明 `subscription`。仅预约取消或改期时手动声明 `subscriptionSchedule`。接入撤销时声明 `subscriptionResume`，已包含预约通知检查。仅立即取消时无需声明这两项。
+`features` 支持 `order`、`refund`、`subscription`、`subscriptionChange`，以及条件能力 `orderInquiry`、`orderCancel`、`orderCapture`、`subscriptionUpdate`、`subscriptionSchedule`、`subscriptionResume`、`subscriptionManage`、`merchantConfig`、`wallet`。订阅条件能力同时要求声明 `subscription`。仅预约取消或改期时手动声明 `subscriptionSchedule`。接入撤销时声明 `subscriptionResume`，已包含预约通知检查。仅立即取消且没有接入预约通知时无需声明这两项。当前校验器会将主动注册预约通知处理器也识别为接入该通知，即使业务代码只调用立即取消。
 
-调价和预约取消变化可用专用方法，或用 `onEvent` 的对应语言写法传入精确的事件名或 SDK 常量及处理器。校验器检查取消请求的预约时间，支持直接调用、简单的订阅资源别名、同文件的字典、模型或直接预约时间字段赋值，以及额外的上下文和请求选项参数。跨函数、动态构造和自定义封装仍须人工核对并在清单中声明。测试结果要用真实回调和查询核对，不能只凭注册语句或清单认定业务已通过。
+调价和预约取消变化可用专用方法，或用 `onEvent` 的对应语言写法传入精确的事件名或 SDK 常量及处理器。校验器检查取消请求的预约时间，支持直接调用、简单的订阅资源别名、同文件的字典、模型或直接预约时间字段赋值，以及额外的上下文和请求选项参数。跨函数、动态构造、按条件清空预约时间和自定义封装仍须人工核对并在清单中声明。单文件扫描按最后一次赋值判断，不会枚举每条控制流路径。测试结果要用真实回调和查询核对，不能只凭注册语句或清单认定业务已通过。
+
+预约、改期或撤销的操作结果按接口响应和订阅查询核对。预约和改期后应为 `ACTIVE`，且 `scheduledCancelAt` 与预期一致。撤销后应为 `ACTIVE`，预约时间已清空。支持预约且仍为 `ACTIVE` 的订阅在无预约时重复撤销，无须等待新通知。真正取消以终态通知或查询为准。
+
+SDK-S10 单独验收实际发生的预约变化。需要注册处理器并保留验签、请求号与订阅 ID 关联、查询比对及重放去重证据。尚未实收时，保留当前轮证据并填写适用的条件状态、原因和下一步，不能将通知项记作 `PASS` 或将报告标为 `FULL`。
+
+专用注册方法请直接接在 `webhook()` 后，或在同一文件使用其返回值变量或显式声明的 `WebhookHandler`。动态注入的处理器也可用精确事件名注册。PHP 支持完整命名空间事件常量和可调用的函数名字符串。
 
 此范围检查同时适用于 schemaVersion 1 和 2。已有项目若实际调用这些条件接口，升级后须把对应 feature 加入 manifest 并补测试，不必为此更改 schemaVersion。仅接入未支付订单取消时，`orderCancel` 不额外要求支付 handler；同时接入 `order` 时仍遵守它的既有 handler 要求。
 
